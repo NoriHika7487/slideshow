@@ -43,6 +43,8 @@ main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 330px;
 #stage.over #drop{display:grid}
 #empty{position:absolute;inset:0;display:none;place-items:center;text-align:center;color:var(--mute);padding:24px;z-index:4}
 #stage.none #empty{display:grid}
+#saving{position:absolute;left:50%;top:max(14px,env(safe-area-inset-top));transform:translateX(-50%);z-index:12;max-width:calc(100% - 28px);padding:10px 18px;border-radius:12px;background:rgba(0,0,0,.85);border:1px solid var(--ac);color:var(--ink);font-size:15px;font-weight:700;text-align:center}
+#saving.busy{background:var(--ac);color:#000}
 #night{position:absolute;inset:0;z-index:20;background:#000;opacity:0;pointer-events:none;transition:opacity 3s}
 #stage.sleep #night{opacity:1;pointer-events:auto;cursor:none}
 #slpv{font-size:13px;color:var(--mute);padding:0 6px;white-space:nowrap}
@@ -116,6 +118,7 @@ kbd{font:inherit;font-size:13px;background:var(--chip);border-radius:5px;padding
    <div><button id="pick">フォルダを選ぶ</button><button id="pickp">写真を選ぶ</button></div>
    <p id="info">画像はまだ選ばれていません</p>
   </div>
+  <div id="saving" role="status" hidden></div>
   <div id="night" aria-label="スリープ中。タップで再開"></div>
   <div id="drop">ここにフォルダをドロップ</div>
  </section>
@@ -329,12 +332,18 @@ function useFiles(arr){
  if(raw.length)dbSave(raw,lastLabel);
 }
 
-/* remember the chosen images in this browser (IndexedDB), as resized copies */
+/* remember the chosen images in this browser (IndexedDB), as resized copies.
+   A new selection is written as a new "set" and only becomes current once every image is stored,
+   so closing the app mid-save keeps the previous set whole. */
 let dbp=null,gen=0;
 function idb(){
  return dbp??=new Promise((res,rej)=>{
-  const q=indexedDB.open('slideshow',1);
-  q.onupgradeneeded=()=>{q.result.createObjectStore('imgs',{autoIncrement:true});q.result.createObjectStore('meta')};
+  const q=indexedDB.open('slideshow',2);
+  q.onupgradeneeded=e=>{
+   const d=q.result;
+   if(e.oldVersion<1){d.createObjectStore('imgs',{autoIncrement:true});d.createObjectStore('meta')}
+   const st=q.transaction.objectStore('imgs');if(!st.indexNames.contains('set'))st.createIndex('set','set');
+  };
   q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error);
  });
 }
@@ -351,44 +360,77 @@ async function shrink(f){
  }catch(e){return f}
 }
 const setSvd=(t,clr)=>{$('svd').textContent=t;$('clr').hidden=!clr};
+let svT;
+function banner(t,busy){
+ const b=$('saving');clearTimeout(svT);
+ b.textContent=t;b.hidden=!t;b.classList.toggle('busy',!!busy);
+ if(t&&!busy)svT=setTimeout(()=>b.hidden=true,5000);
+}
+/* make `set` current and drop every other set's images, in one step */
+async function commit(db,set,label){
+ await tx(db,['imgs','meta'],'readwrite',t=>{
+  const m=t.objectStore('meta');m.put(set,'cur');m.put(label,'label');
+  t.objectStore('imgs').openCursor().onsuccess=e=>{const c=e.target.result;if(!c)return;if(c.value.set!==set)c.delete();c.continue()};
+ });
+}
 async function dbSave(list,label){
- const g=++gen;
+ const g=++gen,set=Date.now(),total=list.length;
+ let n=0,full=false,next=0;
+ const prog=()=>{banner(`保存中 ${n} / ${total}枚　終わるまでアプリを閉じないでください`,true);setSvd(`この端末に保存しています… ${n} / ${total}枚。終わるまでアプリを閉じないでください。`,false)};
  try{
   navigator.storage?.persist?.().catch(()=>{});
   const db=await idb();
-  await tx(db,['imgs','meta'],'readwrite',t=>{t.objectStore('imgs').clear();t.objectStore('meta').clear()});
-  let n=0;
-  for(const r of list){
-   if(g!==gen)return;
-   const blob=await shrink(r.file);
-   if(g!==gen)return;
-   try{await tx(db,'imgs','readwrite',t=>t.objectStore('imgs').add({path:r.path,blob}))}
-   catch(e){setSvd(`端末の空き容量が足りず、${n}枚まで保存しました。次回はその${n}枚を再生します。`,n>0);await tx(db,'meta','readwrite',t=>t.objectStore('meta').put(label,'label'));return}
-   n++;if(n%5===0||n===list.length)setSvd(`この端末に保存しています… ${n} / ${list.length}枚`,false);
+  prog();
+  const worker=async()=>{
+   while(!full&&g===gen&&next<total){
+    const r=list[next++];
+    const blob=await shrink(r.file);
+    if(g!==gen||full)return;
+    try{await tx(db,'imgs','readwrite',t=>t.objectStore('imgs').add({set,path:r.path,blob}));n++;prog()}
+    catch(e){full=true}
+   }
+  };
+  await Promise.all([worker(),worker(),worker()]);
+  if(g!==gen)return;
+  if(full&&!n)throw new Error('quota');
+  await commit(db,set,label);
+  if(full){
+   setSvd(`端末の空き容量が足りず、${n}枚まで保存しました。次回はその${n}枚を再生します。`,true);
+   banner(`空き容量が足りず ${n} / ${total}枚まで保存しました`,false);
+  }else{
+   setSvd(`この端末に${n}枚保存済みです。次回もそのまま再生できます。`,true);
+   banner(`${n}枚 保存しました。次回もこの写真で再生できます`,false);
   }
-  await tx(db,'meta','readwrite',t=>t.objectStore('meta').put(label,'label'));
-  setSvd(`この端末に${n}枚保存済みです。次回もそのまま再生できます。`,true);
- }catch(e){setSvd('このブラウザでは画像を保存できませんでした。次回は選び直しが必要です。',false)}
+  $('info').textContent=`${label}　${n}枚（保存済み）`;
+ }catch(e){
+  if(g!==gen)return;
+  setSvd('画像を保存できませんでした。前に保存した画像がある場合は、次回はそちらを再生します。',false);
+  banner('画像を保存できませんでした',false);
+ }
 }
 async function dbLoad(){
  try{
   const db=await idb();
-  const rows=await tx(db,'imgs','readonly',t=>t.objectStore('imgs').getAll());
+  const cur=await tx(db,'meta','readonly',t=>t.objectStore('meta').get('cur'));
   const label=await tx(db,'meta','readonly',t=>t.objectStore('meta').get('label'));
-  if(!rows?.length||raw.length)return;
+  let rows=await tx(db,'imgs','readonly',t=>t.objectStore('imgs').getAll());
+  rows=(rows||[]).filter(r=>cur==null?r.set==null:r.set===cur);
+  if(!rows.length||raw.length)return;
   raw=rows.map(r=>({path:r.path,file:r.blob}));
   lastLabel=label||'前回の画像';
   loadRaw(lastLabel);
   $('info').textContent=(lastLabel.startsWith('「')?`前回のフォルダ${lastLabel}`:'前回選んだ画像')+`　${items.length}枚`;
   setSvd(`この端末に${rows.length}枚保存済みです。次回もそのまま再生できます。`,true);
+  if(cur!=null)commit(db,cur,lastLabel).catch(()=>{}); /* clear leftovers of an interrupted save */
  }catch(e){}
 }
 $('clr').onclick=async()=>{
- gen++;
+ gen++;banner('',false);
  try{const db=await idb();await tx(db,['imgs','meta'],'readwrite',t=>{t.objectStore('imgs').clear();t.objectStore('meta').clear()})}catch(e){}
- setSvd('保存した画像を消しました。表示中の画像は、このページを閉じるまで使えます。',false);
+ setSvd('保存した画像を消しました。表示中の画像は、このアプリを閉じるまで使えます。',false);
 };
 dbLoad();
+
 
 $('pics').addEventListener('change',e=>{
  const fs=[...e.target.files];
