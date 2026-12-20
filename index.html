@@ -195,8 +195,9 @@ kbd{font:inherit;font-size:13px;background:var(--chip);border-radius:5px;padding
 {
 const $=id=>document.getElementById(id);
 const KEY='slideshow-settings-v1';
-const S={order:'random',sec:5,fx:'fade',dur:1,fit:'contain',nm:true,kb:false,sub:true,aw:true,font:'mincho',slp:0};
+const S={order:'random',sec:5,fx:'fade',dur:1,fit:'cover',nm:true,kb:false,sub:true,aw:true,font:'mincho',slp:0};
 try{Object.assign(S,JSON.parse(localStorage.getItem(KEY)||'{}'))}catch(e){}
+if(!S.fill1){S.fit='cover';S.fill1=1;try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
 
 const FXL=[['none','なし'],['fade','フェード'],['slide','スライド'],['zoom','ズーム'],['wipe','ワイプ'],['circle','サークル'],['flip','フリップ'],['random','ランダム']];
