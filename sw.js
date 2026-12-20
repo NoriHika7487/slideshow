@@ -1,5 +1,5 @@
 // Offline support: app files are served from cache and refreshed in the background.
-const CACHE = 'slideshow-v2';
+const CACHE = 'slideshow-v3';
 const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 
 self.addEventListener('install', e => {
