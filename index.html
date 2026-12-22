@@ -45,6 +45,7 @@ main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 330px;
 #stage.none #empty{display:grid}
 #saving{position:absolute;left:50%;top:max(14px,env(safe-area-inset-top));transform:translateX(-50%);z-index:12;max-width:calc(100% - 28px);padding:10px 18px;border-radius:12px;background:rgba(0,0,0,.85);border:1px solid var(--ac);color:var(--ink);font-size:15px;font-weight:700;text-align:center}
 #saving.busy{background:var(--ac);color:#000}
+#stage:not(.intro){touch-action:none}
 #night{position:absolute;inset:0;z-index:20;background:#000;opacity:0;pointer-events:none;transition:opacity 3s}
 #stage.sleep #night{opacity:1;pointer-events:auto;cursor:none}
 #slpv{font-size:13px;color:var(--mute);padding:0 6px;white-space:nowrap}
@@ -190,7 +191,7 @@ kbd{font:inherit;font-size:13px;background:var(--chip);border-radius:5px;padding
    <p class="note" id="aws">開始すると有効になります</p>
   </div>
 
-  <p class="note">スマホでは左右にスワイプで前後、タップで操作ボタンの表示・非表示を切り替えます。</p>
+  <p class="note">スマホでは左右にスワイプで前後、タップで操作ボタンの表示・非表示を切り替えます。2本指で広げると拡大、ダブルタップでも拡大と元に戻すができます。拡大中は自動の切り替えが止まり、元に戻すと再開します。</p>
   <p class="note"><kbd>Space</kbd> 再生 / 一時停止　<kbd>←</kbd><kbd>→</kbd> 前後　<kbd>F</kbd> 全画面</p>
  </aside>
 </main>
@@ -286,6 +287,7 @@ async function loadInto(img,blob){
 let bad=new Set();
 async function go(p,d){
  busy=true;
+ if(zoomed||Z.s!==1)resetZ();
  try{
   const n=items.length;
   /* try this photo, then the following ones, skipping any that can't be shown */
@@ -566,15 +568,73 @@ addEventListener('keydown',e=>{
  else if(e.key==='f'||e.key==='F')fullscreen();
 });
 let idleT;
-let sx=null,sy=0;
-stage.addEventListener('pointerdown',e=>{if(e.pointerType!=='mouse'&&!e.target.closest('#ctl,#intro,#night')){sx=e.clientX;sy=e.clientY}});
-stage.addEventListener('pointerup',e=>{
- if(sx===null)return;const dx=e.clientX-sx,dy=e.clientY-sy;sx=null;
- if(Math.abs(dx)>50&&Math.abs(dx)>Math.abs(dy))step(dx<0?1:-1);
- else if(Math.abs(dx)<10&&Math.abs(dy)<10){clearTimeout(idleT);stage.classList.toggle('idle');if(!stage.classList.contains('idle'))idleT=setTimeout(()=>{if(playing)stage.classList.add('idle')},3500)}
+/* touch: swipe = previous/next, tap = show/hide controls,
+   pinch = zoom (1x-5x), drag while zoomed = move around, double tap = zoom in / back.
+   While zoomed the slideshow holds on the current photo. */
+let Z={s:1,x:0,y:0},zoomed=false,pinch=null,pan=null,multi=false,moved=false,lastTap=0,sx=null,sy=0;
+const pts=new Map();
+const zimg=()=>cur.querySelector('img');
+function applyZ(){
+ const W=stage.clientWidth,H=stage.clientHeight;
+ Z.s=Math.min(5,Math.max(1,Z.s));
+ Z.x=Math.min(0,Math.max(W-W*Z.s,Z.x));Z.y=Math.min(0,Math.max(H-H*Z.s,Z.y));
+ const i=zimg();i.style.transformOrigin='0 0';
+ i.style.transform=Z.s>1?`translate(${Z.x}px,${Z.y}px) scale(${Z.s})`:'';
+ const was=zoomed;zoomed=Z.s>1.01;
+ if(zoomed&&!was){i._kb?.cancel();i._kb=null}
+ if(!zoomed&&was)elapsed=0;
+}
+function resetZ(){Z={s:1,x:0,y:0};[la,lb].forEach(l=>{const i=l.querySelector('img');i.style.transform=''});zoomed=false}
+function zoomAt(px,py,ns){const c={x:(px-Z.x)/Z.s,y:(py-Z.y)/Z.s};Z.s=ns;Z.x=px-c.x*ns;Z.y=py-c.y*ns;applyZ()}
+const rel=e=>{const b=stage.getBoundingClientRect();return{x:e.clientX-b.left,y:e.clientY-b.top}};
+const mid=()=>{const [a,b]=[...pts.values()];return{x:(a.x+b.x)/2,y:(a.y+b.y)/2,d:Math.hypot(a.x-b.x,a.y-b.y)||1}};
+stage.addEventListener('pointerdown',e=>{
+ if(e.pointerType==='mouse'||e.target.closest('#ctl,#intro,#night')||!started)return;
+ try{stage.setPointerCapture(e.pointerId)}catch(_){}
+ pts.set(e.pointerId,rel(e));
+ if(pts.size===2){multi=true;sx=null;const m=mid();pinch={d:m.d,s:Z.s,c:{x:(m.x-Z.x)/Z.s,y:(m.y-Z.y)/Z.s}}}
+ else if(pts.size===1){sx=e.clientX;sy=e.clientY;moved=false;pan={x:e.clientX,y:e.clientY,zx:Z.x,zy:Z.y}}
 });
-stage.addEventListener('pointercancel',()=>sx=null);
-stage.style.touchAction='pan-y';
+stage.addEventListener('pointermove',e=>{
+ if(!pts.has(e.pointerId))return;
+ pts.set(e.pointerId,rel(e));
+ if(pinch&&pts.size>=2){
+  const m=mid();Z.s=Math.min(5,Math.max(1,pinch.s*m.d/pinch.d));
+  Z.x=m.x-pinch.c.x*Z.s;Z.y=m.y-pinch.c.y*Z.s;applyZ();
+ }else if(pan&&pts.size===1&&zoomed){
+  const dx=e.clientX-pan.x,dy=e.clientY-pan.y;
+  if(Math.abs(dx)+Math.abs(dy)>6)moved=true;
+  Z.x=pan.zx+dx;Z.y=pan.zy+dy;applyZ();
+ }
+});
+function endPt(e){
+ if(!pts.has(e.pointerId))return;
+ pts.delete(e.pointerId);
+ if(pinch&&pts.size<2){
+  pinch=null;
+  if(Z.s<1.05){resetZ();applyZ()}
+  const rest=[...pts.values()][0];
+  if(rest){const b=stage.getBoundingClientRect();pan={x:rest.x+b.left,y:rest.y+b.top,zx:Z.x,zy:Z.y}}
+ }
+ if(pts.size)return;
+ pan=null;
+ if(multi||e.type==='pointercancel'){multi=false;sx=null;return}
+ if(sx===null)return;
+ const dx=e.clientX-sx,dy=e.clientY-sy;sx=null;
+ const tap=Math.abs(dx)<10&&Math.abs(dy)<10&&!moved;
+ if(tap&&Date.now()-lastTap<320){
+  lastTap=0;
+  if(zoomed){resetZ();applyZ()}else{const p=rel(e);zoomAt(p.x,p.y,2.5)}
+  return;
+ }
+ if(tap){
+  lastTap=Date.now();
+  clearTimeout(idleT);stage.classList.toggle('idle');
+  if(!stage.classList.contains('idle'))idleT=setTimeout(()=>{if(playing)stage.classList.add('idle')},3500);
+ }else if(!zoomed&&Math.abs(dx)>50&&Math.abs(dx)>Math.abs(dy))step(dx<0?1:-1);
+}
+stage.addEventListener('pointerup',endPt);
+stage.addEventListener('pointercancel',endPt);
 stage.addEventListener('pointermove',e=>{if(e.pointerType!=='mouse')return;
  stage.classList.remove('idle');clearTimeout(idleT);
  idleT=setTimeout(()=>{if(playing)stage.classList.add('idle')},2500);
@@ -588,7 +648,7 @@ function applyFit(img){
  const q=(w/h)/(W/H);
  img.style.objectFit=Math.max(q,1/q)<=1.25?'cover':'contain';
 }
-function refit(){[la,lb].forEach(l=>applyFit(l.querySelector('img')))}
+function refit(){[la,lb].forEach(l=>applyFit(l.querySelector('img')));if(zoomed)applyZ()}
 const fitRO=new ResizeObserver(refit);fitRO.observe(stage);
 
 /* sleep timer */
@@ -618,7 +678,7 @@ function tick(t){
  if(slpEnd&&!sleeping){if(Date.now()>=slpEnd)goSleep();else showSleep()}
  const dt=Math.min(t-last,250);last=t;
  const n=items.length;
- if(playing&&!busy&&n>1){elapsed+=dt;if(elapsed>=S.sec*1000){elapsed=0;step(1)}}
+ if(playing&&!busy&&n>1&&!zoomed){elapsed+=dt;if(elapsed>=S.sec*1000){elapsed=0;step(1)}}
  requestAnimationFrame(tick);
 }
 requestAnimationFrame(tick);
