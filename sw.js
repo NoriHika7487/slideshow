@@ -1,5 +1,5 @@
 // Offline support: app files are served from cache and refreshed in the background.
-const CACHE = 'slideshow-v7';
+const CACHE = 'slideshow-v8';
 const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 
 self.addEventListener('install', e => {
@@ -25,7 +25,8 @@ self.addEventListener('fetch', e => {
   // Pages: network first so updates show up on the next launch; cache when offline.
   if (req.mode === 'navigate') {
     e.respondWith(
-      fetch(req)
+      // skip the browser's HTTP cache so a new version shows up on the next launch
+      fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' })
         .then(res => { const copy = res.clone(); caches.open(CACHE).then(c => c.put('index.html', copy)); return res; })
         .catch(() => caches.match('index.html'))
     );
